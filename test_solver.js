@@ -1,0 +1,44 @@
+// Run with:  node test_solver.js
+const { solveCircuit } = require('./solver.js');
+
+function check(name, got, want) {
+  const ok = Math.abs(got - want) < 1e-9;
+  console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + '  got=' + got + '  want=' + want);
+  if (!ok) process.exitCode = 1;
+}
+
+// Circuit 1: 12 V, two 1 kΩ in series -> I = 12 / 2000 = 6 mA, middle node = 6 V
+const parts = [
+  { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+  { type: 'WIRE', a: '8,6',   b: '12,6' },
+  { type: 'R',    a: '12,6',  b: '20,6',  value: 1000 },
+  { type: 'R',    a: '20,6',  b: '20,14', value: 1000 },
+  { type: 'WIRE', a: '20,14', b: '8,14' },
+  { type: 'GND',  a: '8,14' },
+];
+const r = solveCircuit(parts);
+check('series current R1 (A)', r.currents[2], 0.006);
+check('series current R2 (A)', r.currents[3], 0.006);
+check('source supplies (A)', r.currents[0], 0.006);
+check('top node (V)', r.voltages[r.nodeOf('8,6')], 12);
+check('middle node (V)', r.voltages[r.nodeOf('20,6')], 6);
+
+// Error: missing ground
+try { solveCircuit(parts.filter(p => p.type !== 'GND')); console.log('FAIL  missing ground not caught'); process.exitCode = 1; }
+catch (e) { console.log('PASS  ' + e.message); }
+
+// Error: shorted source
+try {
+  solveCircuit([{ type: 'V', a: '1,1', b: '2,2', value: 5 }, { type: 'WIRE', a: '1,1', b: '2,2' }, { type: 'GND', a: '2,2' }]);
+  console.log('FAIL  short not caught'); process.exitCode = 1;
+} catch (e) { console.log('PASS  ' + e.message); }
+
+// Error: floating circuit (source and resistor not tied to ground)
+try {
+  solveCircuit([
+    { type: 'V', a: '1,1', b: '1,5', value: 5 },
+    { type: 'R', a: '1,1', b: '1,5', value: 100 },
+    { type: 'GND', a: '9,9' },
+  ]);
+  console.log('FAIL  floating not caught'); process.exitCode = 1;
+} catch (e) { console.log('PASS  ' + e.message); }
