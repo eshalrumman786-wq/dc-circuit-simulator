@@ -5,6 +5,7 @@
 //   { type: 'R',    a: 'x,y', b: 'x,y', value: ohms }
 //   { type: 'V',    a: 'x,y', b: 'x,y', value: volts }   (a = + terminal, b = - terminal)
 //   { type: 'GND',  a: 'x,y' }
+//   { type: 'SW',   a: 'x,y', b: 'x,y', closed: true/false }
 //
 // Output: node voltages and the current through every resistor and source.
 //
@@ -17,6 +18,13 @@
 //   4. Solve  A x = z  with Gaussian elimination.
 
 function solveCircuit(parts) {
+  // ---- Switches: a closed switch is just a wire, an open switch is not there at all ----
+  parts = parts.map(p =>
+    p.type === 'SW'
+      ? (p.closed !== false ? { type: 'WIRE', a: p.a, b: p.b } : { type: 'OPEN' })
+      : p
+  );
+
   // ---- Step 1: group points into nodes with union-find ----
   const parent = {};
   function find(k) {
@@ -37,6 +45,7 @@ function solveCircuit(parts) {
   }
 
   for (const p of parts) {
+    if (p.type === 'OPEN') continue;
     find(p.a);
     if (p.b) find(p.b);
     if (p.type === 'WIRE') union(p.a, p.b);

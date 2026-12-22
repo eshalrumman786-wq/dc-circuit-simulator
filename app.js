@@ -1,52 +1,137 @@
 // app.js - the grid editor. Draws parts on a canvas and calls solveCircuit().
+//
+// A "part" is a plain object, for example { type: 'R', a: '12,6', b: '20,6', value: 1000 }.
+// Parts connect wherever two of them share the same grid point.
 
-const GRID = 20;                 // pixels per grid square
+const GRID = 20;                         // pixels per grid square
 const canvas = document.getElementById('canvas');
 const ctx = canvas.getContext('2d');
 const output = document.getElementById('output');
+const statusEl = document.getElementById('status');
+const runBtn = document.getElementById('run');
+const COLS = Math.floor(canvas.width / GRID);
+const ROWS = Math.floor(canvas.height / GRID);
 
-let parts = [];                  // everything placed on the grid
-let tool = 'WIRE';               // current tool
-let pending = null;              // first click of a two-click part {x, y}
-let hover = null;                // mouse position on the grid
-let result = null;               // last solver result (for labels)
+let parts = [];                          // everything placed on the grid
+let undoStack = [];                      // older versions of `parts` (as JSON text)
+let redoStack = [];
+let tool = 'SELECT';                     // current tool
+let pending = null;                      // first click of a two-click part {x, y}
+let hover = null;                        // mouse position on the grid
+let selected = -1;                       // index into `parts`, or -1
+let live = false;                        // true after Run: every change re-solves
+let result = null;                       // last solver result (for labels)
 
 const key = p => p.x + ',' + p.y;
 const parse = k => { const [x, y] = k.split(',').map(Number); return { x, y }; };
 const px = p => ({ x: p.x * GRID, y: p.y * GRID });
+const say = msg => { statusEl.textContent = msg || ''; };
 
 // ---------- units ----------
 function eng(value, unit) {
   const abs = Math.abs(value);
-  if (abs === 0) return '0 ' + unit;
-  if (abs >= 1e6) return (value / 1e6).toFixed(3).replace(/\.?0+$/, '') + ' M' + unit;
-  if (abs >= 1e3) return (value / 1e3).toFixed(3).replace(/\.?0+$/, '') + ' k' + unit;
-  if (abs >= 1) return value.toFixed(3).replace(/\.?0+$/, '') + ' ' + unit;
-  if (abs >= 1e-3) return (value * 1e3).toFixed(3).replace(/\.?0+$/, '') + ' m' + unit;
-  return (value * 1e6).toFixed(3).replace(/\.?0+$/, '') + ' µ' + unit;
+  const trim = n => n.toFixed(3).replace(/\.?0+$/, '');
+  if (abs < 1e-12) return '0 ' + unit;
+  if (abs >= 1e6) return trim(value / 1e6) + ' M' + unit;
+  if (abs >= 1e3) return trim(value / 1e3) + ' k' + unit;
+  if (abs >= 1) return trim(value) + ' ' + unit;
+  if (abs >= 1e-3) return trim(value * 1e3) + ' m' + unit;
+  return trim(value * 1e6) + ' µ' + unit;
+}
+
+// "4.7k" -> 4700, "2M" -> 2000000, "10" -> 10. Returns NaN if it is not a number.
+function parseValue(text) {
+  const m = text.trim().match(/^(-?\d*\.?\d+(?:e[+-]?\d+)?)\s*([kKMmuµ]?)/);
+  if (!m) return NaN;
+  const mult = { '': 1, k: 1e3, K: 1e3, M: 1e6, m: 1e-3, u: 1e-6, 'µ': 1e-6 }[m[2]];
+  return parseFloat(m[1]) * mult;
+}
+
+function askValue(message, def, mustBePositive) {
+  const text = prompt(message, def);
+  if (text === null) return null;
+  const v = parseValue(text);
+  if (isNaN(v) || (mustBePositive && v <= 0)) { say('Not a valid value: "' + text + '"'); return null; }
+  return v;
+}
+
+// ---------- history (undo / redo) ----------
+// Call commit() BEFORE you change `parts`. It saves the old version.
+function commit() {
+  undoStack.push(JSON.stringify(parts));
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack = [];
+}
+
+function undo() {
+  if (!undoStack.length) return;
+  redoStack.push(JSON.stringify(parts));
+  parts = JSON.parse(undoStack.pop());
+  selected = -1; pending = null;
+  refresh();
+}
+
+function redo() {
+  if (!redoStack.length) return;
+  undoStack.push(JSON.stringify(parts));
+  parts = JSON.parse(redoStack.pop());
+  selected = -1; pending = null;
+  refresh();
+}
+
+// ---------- solving ----------
+function solveAndShow() {
+  try {
+    result = solveCircuit(parts);
+    let text = 'NODE VOLTAGES\n';
+    for (let n = 0; n < result.nodeCount; n++) {
+      text += `  Node ${n}${n === 0 ? ' (ground)' : ''}: ${eng(result.voltages[n], 'V')}\n`;
+    }
+    text += '\nBRANCH CURRENTS\n';
+    let r = 0, v = 0, s = 0;
+    parts.forEach((p, i) => {
+      if (p.type === 'R') text += `  R${++r} (${eng(p.value, 'Ω')}): ${eng(result.currents[i], 'A')}\n`;
+      if (p.type === 'V') text += `  V${++v} (${eng(p.value, 'V')}) supplies: ${eng(result.currents[i], 'A')}\n`;
+      if (p.type === 'SW') text += `  Switch ${++s}: ${p.closed !== false ? 'closed' : 'open'}\n`;
+    });
+    output.textContent = text;
+    output.classList.remove('error');
+  } catch (err) {
+    result = null;
+    output.textContent = 'Error: ' + err.message;
+    output.classList.add('error');
+  }
+}
+
+// Called after every change to `parts`.
+function refresh() {
+  if (live) {
+    solveAndShow();
+  } else {
+    result = null;
+    output.textContent = '';
+    output.classList.remove('error');
+  }
+  draw();
 }
 
 // ---------- drawing ----------
 function draw() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // grid dots
   ctx.fillStyle = '#c8c8c8';
   for (let x = 0; x <= canvas.width; x += GRID) {
     for (let y = 0; y <= canvas.height; y += GRID) ctx.fillRect(x - 1, y - 1, 2, 2);
   }
 
-  ctx.strokeStyle = '#222';
-  ctx.fillStyle = '#222';
   ctx.lineWidth = 2;
   ctx.font = '12px sans-serif';
-
-  parts.forEach(p => drawPart(p));
+  parts.forEach((p, i) => drawPart(p, i === selected ? '#0a58ca' : '#222'));
 
   // preview of the part being placed
-  if (pending && hover) {
+  if (pending && hover && tool !== 'SELECT' && tool !== 'DEL') {
     ctx.globalAlpha = 0.4;
-    drawPart({ type: tool, a: key(pending), b: key(hover), value: tool === 'V' ? 12 : 1000 });
+    drawPart({ type: tool, a: key(pending), b: key(hover), value: tool === 'V' ? 12 : 1000, closed: true }, '#222');
     ctx.globalAlpha = 1;
   }
 
@@ -61,8 +146,11 @@ function draw() {
   }
 }
 
-function drawPart(p) {
+function drawPart(p, color) {
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
   const a = px(parse(p.a));
+
   if (p.type === 'GND') {
     ctx.beginPath();
     ctx.moveTo(a.x, a.y); ctx.lineTo(a.x, a.y + 10);
@@ -72,9 +160,12 @@ function drawPart(p) {
     ctx.stroke();
     return;
   }
+
   const b = px(parse(p.b));
   const len = Math.hypot(b.x - a.x, b.y - a.y);
   if (len === 0) return;
+
+  // Draw the part flat along the x axis, then rotate the whole drawing.
   ctx.save();
   ctx.translate(a.x, a.y);
   ctx.rotate(Math.atan2(b.y - a.y, b.x - a.x));
@@ -97,81 +188,49 @@ function drawPart(p) {
     ctx.beginPath();
     ctx.arc(c, 0, 14, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillText('+', c - 28, -6);   // a = + terminal side
-    ctx.fillText('–', c + 22, -6);
+  } else if (p.type === 'SW') {
+    const c = len / 2;
+    const closed = p.closed !== false;
+    ctx.moveTo(0, 0); ctx.lineTo(c - 16, 0);
+    ctx.moveTo(c + 16, 0); ctx.lineTo(len, 0);
+    ctx.moveTo(c - 16, 0);                       // the blade
+    ctx.lineTo(c + 16, closed ? 0 : -14);
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(c - 16, 0, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(c + 16, 0, 3, 0, Math.PI * 2); ctx.fill();
   }
   ctx.restore();
 
-  // value label
-  if (p.type === 'R' || p.type === 'V') {
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    ctx.fillStyle = '#222';
-    ctx.fillText(eng(p.value, p.type === 'R' ? 'Ω' : 'V'), mx + 10, my - 14);
+  // label
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  ctx.fillStyle = color;
+  ctx.font = '12px sans-serif';
+  if (p.type === 'R') ctx.fillText(eng(p.value, 'Ω'), mx + 10, my - 14);
+  if (p.type === 'V') {
+    ctx.fillText(eng(p.value, 'V'), mx + 18, my + 30);
+    // + sits on the first-click side (a), – on the other side (b), whatever the direction
+    const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const sx = -uy * 12, sy = ux * 12;          // small sideways shift so the signs are not on the wire
+    ctx.fillText('+', mx - ux * 26 + sx, my - uy * 26 + sy);
+    ctx.fillText('–', mx + ux * 26 + sx, my + uy * 26 + sy);
+    ctx.textAlign = 'start';
+    ctx.textBaseline = 'alphabetic';
   }
+  if (p.type === 'SW') ctx.fillText(p.closed !== false ? 'closed' : 'open', mx - 14, my + 22);
 }
 
-// ---------- mouse ----------
+// ---------- mouse helpers ----------
+function mousePx(e) {
+  const r = canvas.getBoundingClientRect();     // works even if the canvas is shrunk on a small screen
+  return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
+}
+
 function gridPos(e) {
-  const r = canvas.getBoundingClientRect();
-  return {
-    x: Math.round((e.clientX - r.left) / GRID),
-    y: Math.round((e.clientY - r.top) / GRID),
-  };
-}
-
-canvas.addEventListener('mousemove', e => { hover = gridPos(e); draw(); });
-
-canvas.addEventListener('click', e => {
-  const p = gridPos(e);
-
-  if (tool === 'DEL') { deleteNear(e); return; }
-
-  if (tool === 'GND') {
-    parts.push({ type: 'GND', a: key(p) });
-    result = null;
-    draw();
-    return;
-  }
-
-  // two-click parts: WIRE, R, V
-  if (!pending) {
-    pending = p;
-  } else {
-    if (key(pending) !== key(p)) {
-      const part = { type: tool, a: key(pending), b: key(p) };
-      if (tool === 'R') part.value = askValue('Resistance in ohms (e.g. 1000):', 1000);
-      if (tool === 'V') part.value = askValue('Voltage in volts (e.g. 12):', 12);
-      if (part.value !== null) { parts.push(part); result = null; }
-    }
-    pending = null;
-  }
-  draw();
-});
-
-function askValue(msg, def) {
-  const s = prompt(msg, def);
-  if (s === null) return null;
-  const v = parseFloat(s);
-  return isNaN(v) ? def : v;
-}
-
-function deleteNear(e) {
-  const r = canvas.getBoundingClientRect();
-  const mx = e.clientX - r.left, my = e.clientY - r.top;
-  let best = -1, bestD = 12;
-  parts.forEach((p, i) => {
-    const a = px(parse(p.a));
-    let d;
-    if (p.type === 'GND') {
-      d = Math.hypot(mx - a.x, my - (a.y + 10));
-    } else {
-      const b = px(parse(p.b));
-      d = distToSegment(mx, my, a, b);
-    }
-    if (d < bestD) { bestD = d; best = i; }
-  });
-  if (best >= 0) { parts.splice(best, 1); result = null; output.textContent = ''; }
-  draw();
+  const m = mousePx(e);
+  return { x: Math.round(m.x / GRID), y: Math.round(m.y / GRID) };
 }
 
 function distToSegment(mx, my, a, b) {
@@ -182,54 +241,224 @@ function distToSegment(mx, my, a, b) {
   return Math.hypot(mx - (a.x + t * dx), my - (a.y + t * dy));
 }
 
-// ---------- toolbar ----------
-document.querySelectorAll('[data-tool]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    tool = btn.dataset.tool;
-    pending = null;
-    document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('active', b === btn));
-    draw();
+// Which part is under the mouse? Returns an index, or -1.
+function hitTest(e) {
+  const m = mousePx(e);
+  let best = -1, bestD = 12;
+  parts.forEach((p, i) => {
+    const a = px(parse(p.a));
+    const d = p.type === 'GND'
+      ? Math.hypot(m.x - a.x, m.y - (a.y + 10))
+      : distToSegment(m.x, m.y, a, px(parse(p.b)));
+    if (d < bestD) { bestD = d; best = i; }
   });
+  return best;
+}
+
+// ---------- mouse events ----------
+canvas.addEventListener('mousemove', e => { hover = gridPos(e); if (pending) draw(); });
+
+canvas.addEventListener('click', e => {
+  say('');
+  const p = gridPos(e);
+
+  if (tool === 'SELECT') {
+    selected = hitTest(e);
+    if (selected >= 0 && parts[selected].type === 'SW') {   // clicking a switch flips it
+      commit();
+      parts[selected].closed = parts[selected].closed === false;
+      refresh();
+      return;
+    }
+    draw();
+    return;
+  }
+
+  if (tool === 'DEL') {
+    const i = hitTest(e);
+    if (i >= 0) { commit(); parts.splice(i, 1); selected = -1; refresh(); }
+    return;
+  }
+
+  if (tool === 'GND') {
+    commit();
+    parts.push({ type: 'GND', a: key(p) });
+    refresh();
+    return;
+  }
+
+  // two-click parts: WIRE, R, V, SW
+  if (!pending) {
+    pending = p;
+    draw();
+    return;
+  }
+  const first = pending;
+  pending = null;
+  if (key(first) !== key(p)) {
+    const part = { type: tool, a: key(first), b: key(p) };
+    if (tool === 'R') part.value = askValue('Resistance in ohms (e.g. 1000 or 4.7k):', 1000, true);
+    if (tool === 'V') part.value = askValue('Voltage in volts (e.g. 12):', 12, false);
+    if (tool === 'SW') part.closed = true;
+    if (part.value !== null) { commit(); parts.push(part); }
+  }
+  refresh();
 });
 
-document.getElementById('clear').addEventListener('click', () => {
-  parts = []; pending = null; result = null; output.textContent = ''; draw();
+canvas.addEventListener('dblclick', e => {
+  if (tool !== 'SELECT') return;
+  selected = hitTest(e);
+  editValue();
 });
 
-document.getElementById('example').addEventListener('click', () => {
+// ---------- editing the selected part ----------
+function editValue() {
+  const p = parts[selected];
+  if (!p || (p.type !== 'R' && p.type !== 'V')) { say('Select a resistor or a voltage source first.'); return; }
+  const v = p.type === 'R'
+    ? askValue('Resistance in ohms (e.g. 1000 or 4.7k):', p.value, true)
+    : askValue('Voltage in volts (e.g. 12):', p.value, false);
+  if (v === null) return;
+  commit();
+  p.value = v;
+  refresh();
+}
+
+// Turn the part 90 degrees clockwise around its first point.
+// (Its other end moves, so it comes loose from anything that was wired to it.)
+function rotateSelected() {
+  const p = parts[selected];
+  if (!p || p.type === 'GND') { say('Select a part to rotate (not a ground).'); return; }
+  const a = parse(p.a), b = parse(p.b);
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const nb = { x: a.x - dy, y: a.y + dx };
+  if (nb.x < 0 || nb.y < 0 || nb.x > COLS || nb.y > ROWS) { say('No room to rotate here. Move the part away from the edge.'); return; }
+  commit();
+  p.b = key(nb);
+  refresh();
+}
+
+function deleteSelected() {
+  if (selected < 0) return;
+  commit();
+  parts.splice(selected, 1);
+  selected = -1;
+  refresh();
+}
+
+// ---------- save / load ----------
+function validParts(list) {
+  const point = /^\d+,\d+$/;
+  const ok = p =>
+    p && ['WIRE', 'R', 'V', 'SW', 'GND'].includes(p.type) &&
+    point.test(p.a) &&
+    (p.type === 'GND' || point.test(p.b)) &&
+    ((p.type !== 'R' && p.type !== 'V') || (typeof p.value === 'number' && isFinite(p.value)));
+  return Array.isArray(list) && list.every(ok);
+}
+
+function saveFile() {
+  if (!parts.length) { say('Nothing to save yet.'); return; }
+  const blob = new Blob([JSON.stringify({ version: 1, parts }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'circuit.json';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function loadFromText(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!validParts(data.parts)) throw new Error('bad parts');
+    commit();
+    parts = data.parts;
+    selected = -1; pending = null;
+    refresh();
+  } catch (err) {
+    say('That file is not a circuit saved by this app.');
+  }
+}
+
+document.getElementById('save').addEventListener('click', saveFile);
+document.getElementById('load').addEventListener('click', () => document.getElementById('file').click());
+document.getElementById('file').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  file.text().then(loadFromText);
+  e.target.value = '';                    // so loading the same file twice still works
+});
+
+// ---------- examples ----------
+const EXAMPLES = {
   // 12 V source with two 1 kΩ resistors in series. Expected current: 6 mA.
-  parts = [
+  series: [
     { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
     { type: 'WIRE', a: '8,6',   b: '12,6' },
     { type: 'R',    a: '12,6',  b: '20,6',  value: 1000 },
     { type: 'R',    a: '20,6',  b: '20,14', value: 1000 },
     { type: 'WIRE', a: '20,14', b: '8,14' },
     { type: 'GND',  a: '8,14' },
-  ];
-  result = null; output.textContent = ''; draw();
+  ],
+  // Same idea with a switch: 12 V, 1k + 2k. Closed = 4 mA, open = 0 mA.
+  switch: [
+    { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+    { type: 'WIRE', a: '8,6',   b: '12,6' },
+    { type: 'SW',   a: '12,6',  b: '18,6',  closed: true },
+    { type: 'R',    a: '18,6',  b: '26,6',  value: 1000 },
+    { type: 'R',    a: '26,6',  b: '26,14', value: 2000 },
+    { type: 'WIRE', a: '26,14', b: '8,14' },
+    { type: 'GND',  a: '8,14' },
+  ],
+};
+
+document.getElementById('examples').addEventListener('change', e => {
+  const example = EXAMPLES[e.target.value];
+  e.target.value = '';
+  if (!example) return;
+  commit();
+  parts = JSON.parse(JSON.stringify(example));
+  selected = -1; pending = null;
+  refresh();
 });
 
-document.getElementById('run').addEventListener('click', () => {
-  try {
-    result = solveCircuit(parts);
-    let text = 'NODE VOLTAGES\n';
-    for (let n = 0; n < result.nodeCount; n++) {
-      text += `  Node ${n}${n === 0 ? ' (ground)' : ''}: ${eng(result.voltages[n], 'V')}\n`;
-    }
-    text += '\nBRANCH CURRENTS\n';
-    let r = 0, v = 0;
-    parts.forEach((p, i) => {
-      if (p.type === 'R') text += `  R${++r} (${eng(p.value, 'Ω')}): ${eng(result.currents[i], 'A')}\n`;
-      if (p.type === 'V') text += `  V${++v} (${eng(p.value, 'V')}) supplies: ${eng(result.currents[i], 'A')}\n`;
-    });
-    output.textContent = text;
-    output.classList.remove('error');
-  } catch (err) {
-    result = null;
-    output.textContent = 'Error: ' + err.message;
-    output.classList.add('error');
-  }
-  draw();
+// ---------- buttons and keys ----------
+document.querySelectorAll('[data-tool]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    tool = btn.dataset.tool;
+    pending = null;
+    document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('active', b === btn));
+    say('');
+    draw();
+  });
+});
+
+document.getElementById('rotate').addEventListener('click', rotateSelected);
+document.getElementById('edit').addEventListener('click', editValue);
+document.getElementById('undo').addEventListener('click', undo);
+document.getElementById('redo').addEventListener('click', redo);
+
+document.getElementById('clear').addEventListener('click', () => {
+  if (parts.length) commit();
+  parts = []; pending = null; selected = -1;
+  refresh();
+});
+
+runBtn.addEventListener('click', () => {
+  live = !live;
+  runBtn.textContent = live ? 'Stop' : 'Run';
+  runBtn.classList.toggle('on', live);
+  refresh();
+});
+
+document.addEventListener('keydown', e => {
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
+  else if (e.key === 'Escape') { pending = null; draw(); }
+  else if (!ctrl && e.key.toLowerCase() === 'r') { rotateSelected(); }
 });
 
 draw();

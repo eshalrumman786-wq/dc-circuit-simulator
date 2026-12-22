@@ -42,3 +42,18 @@ try {
   ]);
   console.log('FAIL  floating not caught'); process.exitCode = 1;
 } catch (e) { console.log('PASS  ' + e.message); }
+
+// Switch: 12 V, closed switch, 1k + 2k -> 4 mA. Open switch -> 0 A.
+function switchCircuit(closed) {
+  return [
+    { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+    { type: 'WIRE', a: '8,6',   b: '12,6' },
+    { type: 'SW',   a: '12,6',  b: '18,6', closed },
+    { type: 'R',    a: '18,6',  b: '26,6', value: 1000 },
+    { type: 'R',    a: '26,6',  b: '26,14', value: 2000 },
+    { type: 'WIRE', a: '26,14', b: '8,14' },
+    { type: 'GND',  a: '8,14' },
+  ];
+}
+check('switch closed: current (A)', solveCircuit(switchCircuit(true)).currents[3], 0.004);
+check('switch open: current (A)', Math.abs(solveCircuit(switchCircuit(false)).currents[3]), 0);
