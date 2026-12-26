@@ -76,3 +76,42 @@ check('switch open: current (A)', Math.abs(solveCircuit(switchCircuit(false)).cu
 }
 check('closed switch current (A)', solveCircuit(switchCircuit(true)).currents[2], 0.004);
 check('open switch current (A)', solveCircuit(switchCircuit(false)).currents[2] || 0, 0);
+// ---- Extra A: power balance. Total supplied == total absorbed (within 1e-9 W). ----
+function powerBalance(parts) {
+  const r = solveCircuit(parts);
+  let supplied = 0, absorbed = 0;
+  parts.forEach((p, i) => {
+    if (p.type === 'R') {
+      const drop = r.voltages[r.nodeOf(p.a)] - r.voltages[r.nodeOf(p.b)];
+      absorbed += drop * r.currents[i];
+    } else if (p.type === 'V') {
+      const P = p.value * r.currents[i];
+      if (P >= 0) supplied += P; else absorbed += -P;
+    }
+  });
+  return supplied - absorbed;
+}
+
+const seriesParts = [
+  { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+  { type: 'WIRE', a: '8,6',   b: '12,6' },
+  { type: 'R',    a: '12,6',  b: '20,6',  value: 1000 },
+  { type: 'R',    a: '20,6',  b: '20,14', value: 1000 },
+  { type: 'WIRE', a: '20,14', b: '8,14' },
+  { type: 'GND',  a: '8,14' },
+];
+const bridgeParts = [
+  { type: 'V',    a: '4,4',   b: '4,16', value: 12 },
+  { type: 'WIRE', a: '4,4',   b: '10,4' },
+  { type: 'WIRE', a: '10,4',  b: '22,4' },
+  { type: 'R',    a: '10,4',  b: '10,10', value: 1000 },
+  { type: 'R',    a: '10,10', b: '10,16', value: 1000 },
+  { type: 'R',    a: '22,4',  b: '22,10', value: 1000 },
+  { type: 'R',    a: '22,10', b: '22,16', value: 3000 },
+  { type: 'R',    a: '10,10', b: '22,10', value: 1000 },
+  { type: 'WIRE', a: '22,16', b: '10,16' },
+  { type: 'WIRE', a: '10,16', b: '4,16' },
+  { type: 'GND',  a: '4,16' },
+];
+check('power balance series (W)', powerBalance(seriesParts), 0);
+check('power balance bridge (W)', powerBalance(bridgeParts), 0);
