@@ -45,8 +45,7 @@ Every prompt I give the AI assistant is logged here with the exact full text I s
 **This is my semester project and these are the files that I wrote (app (1).js, index (1).html, solver (1).js, test_solver (1).js). I messed up my GitHub repo by accidentally uploading the files as-is without changing the file names to the original at stage 2. What should I do to fix it?**
 
 **Worked?** Yes.
-**What I checked / what went wrong:** I had uploaded the files with "(1)" suffixes from duplicate downloads, which breaks the `<script src="solver.js">` and `<script src="app.js">` tags in index.html. Fix: `git mv "app (1).js" app.js` etc. for all four files, commit, then verify GitHub Pages loads solver.js and app.js with HTTP 200 and the series example still prints 6 mA. **This was a real bug I caused — logged as a mistake.**
-
+**What I checked / what went wrong:** I had uploaded the files with "(1)" suffixes from duplicate downloads, which breaks the `<script src="solver.js">` and `<script src="app.js">` tags in index.html. Fix:on the GitHub web UI I renamed the clean-named files by adding (1) and then renamed the new files by removing (1) — the names didn't match index.html's <script src="…"> tags, so the hosted page didn't load. Then I removed the duplicate (1) files. Verified the GitHub Pages link loads solver.js and app.js with HTTP 200 and the series example prints 6 mA.
 ---
 
 
