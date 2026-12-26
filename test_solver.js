@@ -57,16 +57,17 @@ function switchCircuit(closed) {
 }
 check('switch closed: current (A)', solveCircuit(switchCircuit(true)).currents[3], 0.004);
 check('switch open: current (A)', Math.abs(solveCircuit(switchCircuit(false)).currents[3]), 0);
+
 // Wire currents (for the animation). 12 V, 2k and 4k in parallel, joined with wires.
 {
   const r = solveCircuit([
     { type: 'V',    a: '0,0',  b: '0,10', value: 12 },
-    { type: 'WIRE', a: '0,0',  b: '5,0' },
-    { type: 'WIRE', a: '5,0',  b: '10,0' },
+    { type: 'WIRE', a: '0,0',  b: '5,0' },     // carries 6 + 3 = 9 mA to the right
+    { type: 'WIRE', a: '5,0',  b: '10,0' },    // carries 3 mA to the right
     { type: 'R',    a: '5,0',  b: '5,10',  value: 2000 },
     { type: 'R',    a: '10,0', b: '10,10', value: 4000 },
-    { type: 'WIRE', a: '10,10', b: '5,10' },
-    { type: 'WIRE', a: '5,10', b: '0,10' },
+    { type: 'WIRE', a: '10,10', b: '5,10' },   // 3 mA to the left
+    { type: 'WIRE', a: '5,10', b: '0,10' },    // 9 mA to the left
     { type: 'GND',  a: '0,10' },
   ]);
   check('wire current 0,0 -> 5,0 (A)', r.currents[1], 0.009);
@@ -74,8 +75,10 @@ check('switch open: current (A)', Math.abs(solveCircuit(switchCircuit(false)).cu
   check('wire current 10,10 -> 5,10 (A)', r.currents[5], 0.003);
   check('wire current 5,10 -> 0,10 (A)', r.currents[6], 0.009);
 }
+// Closed switch carries the loop current too, an open switch carries nothing.
 check('closed switch current (A)', solveCircuit(switchCircuit(true)).currents[2], 0.004);
 check('open switch current (A)', solveCircuit(switchCircuit(false)).currents[2] || 0, 0);
+
 // ---- Extra A: power balance. Total supplied == total absorbed (within 1e-9 W). ----
 function powerBalance(parts) {
   const r = solveCircuit(parts);
@@ -115,3 +118,31 @@ const bridgeParts = [
 ];
 check('power balance series (W)', powerBalance(seriesParts), 0);
 check('power balance bridge (W)', powerBalance(bridgeParts), 0);
+
+// ---- Extra B: ammeter and voltmeter ----
+// Ammeter in series: 12 V, 1k + 2k with an ideal ammeter in the loop -> 4 mA.
+{
+  const r = solveCircuit([
+    { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+    { type: 'WIRE', a: '8,6',   b: '12,6' },
+    { type: 'AM',   a: '12,6',  b: '14,6' },
+    { type: 'R',    a: '14,6',  b: '20,6', value: 1000 },
+    { type: 'R',    a: '20,6',  b: '20,14', value: 2000 },
+    { type: 'WIRE', a: '20,14', b: '8,14' },
+    { type: 'GND',  a: '8,14' },
+  ]);
+  check('ammeter series current (A)', r.currents[2], 0.004);
+}
+// Voltmeter across R2: 12 V, 1k + 2k, V across 2k = 8 V, voltmeter reads it.
+{
+  const r = solveCircuit([
+    { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+    { type: 'WIRE', a: '8,6',   b: '12,6' },
+    { type: 'R',    a: '12,6',  b: '20,6', value: 1000 },
+    { type: 'R',    a: '20,6',  b: '20,14', value: 2000 },
+    { type: 'VM',   a: '20,6',  b: '20,14' },
+    { type: 'WIRE', a: '20,14', b: '8,14' },
+    { type: 'GND',  a: '8,14' },
+  ]);
+  check('voltmeter across R2 (V)', r.voltages[r.nodeOf('20,6')] - r.voltages[r.nodeOf('20,14')], 8);
+}
