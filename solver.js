@@ -6,6 +6,8 @@
 //   { type: 'V',    a: 'x,y', b: 'x,y', value: volts }   (a = + terminal, b = - terminal)
 //   { type: 'GND',  a: 'x,y' }
 //   { type: 'SW',   a: 'x,y', b: 'x,y', closed: true/false }
+//   { type: 'AM',   a: 'x,y', b: 'x,y' }                 (ammeter: ideal 0 ohms)
+//   { type: 'VM',   a: 'x,y', b: 'x,y' }                 (voltmeter: ideal infinite ohms)
 //
 // Output: node voltages and the current through every resistor and source.
 //
@@ -18,10 +20,14 @@
 //   4. Solve  A x = z  with Gaussian elimination.
 
 function solveCircuit(parts) {
-  // ---- Switches: a closed switch is just a wire, an open switch is not there at all ----
+  const orig = parts;   // keep the caller's array; results are indexed like it
+
+  // ---- Switches: closed = wire, open = not there. Ammeter = wire (0 Ω). Voltmeter = open (∞ Ω). ----
   parts = parts.map(p =>
     p.type === 'SW'
       ? (p.closed !== false ? { type: 'WIRE', a: p.a, b: p.b } : { type: 'OPEN' })
+      : p.type === 'AM' ? { type: 'WIRE', a: p.a, b: p.b }
+      : p.type === 'VM' ? { type: 'OPEN' }
       : p
   );
 
@@ -117,20 +123,26 @@ function solveCircuit(parts) {
   const voltages = [0];
   for (let k = 1; k < nodeCount; k++) voltages.push(x[k - 1]);
 
-  // ---- Branch currents ----
-  const currents = []; // parallel to `parts`; current flows a -> b through the part
-  for (const p of parts) {
+  // ---- Branch currents (indexed like the ORIGINAL parts array) ----
+  const currents = []; // parallel to `orig`; current flows a -> b through the part
+  let srcIdx = -1;
+  for (const p of orig) {
     if (p.type === 'R') {
       currents.push((voltages[nodeOf(p.a)] - voltages[nodeOf(p.b)]) / p.value);
     } else if (p.type === 'V') {
+      srcIdx++;
       // x holds current entering + terminal; the source SUPPLIES the opposite sign.
-      currents.push(-x[nv + sources.indexOf(p)]);
+      currents.push(-x[nv + srcIdx]);
+    } else if (p.type === 'AM') {
+      currents.push(null);              // filled in by addWireCurrents
+    } else if (p.type === 'VM') {
+      currents.push(0);                 // ideal voltmeter draws no current
     } else {
       currents.push(null);
     }
   }
 
-  addWireCurrents(parts, currents);
+  addWireCurrents(orig, currents);
 
   return { voltages, currents, nodeOf, nodePoint, nodeCount };
 }
@@ -141,6 +153,7 @@ function solveCircuit(parts) {
 // Wires that join the same points form a "tree"; we add up the demand from the leaves
 // towards the root, which gives the current in every wire (a -> b is positive).
 // (A closed loop made only of ideal wires is undetermined, so the extra wire gets 0.)
+// Ammeters are treated like wires here: their current is the wire current.
 function addWireCurrents(parts, currents) {
   const d = {};                                   // d[point] = net current the wires carry AWAY from it
   const add = (k, v) => { d[k] = (d[k] || 0) + v; };
@@ -152,7 +165,7 @@ function addWireCurrents(parts, currents) {
   const adj = {};                                 // point -> list of [other point, wire index]
   const link = (k, v, i) => { (adj[k] = adj[k] || []).push([v, i]); };
   parts.forEach((p, i) => {
-    if (p.type !== 'WIRE') return;
+    if (p.type !== 'WIRE' && p.type !== 'AM') return;
     currents[i] = 0;
     link(p.a, p.b, i);
     link(p.b, p.a, i);
