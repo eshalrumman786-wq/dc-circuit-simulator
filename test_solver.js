@@ -57,3 +57,22 @@ function switchCircuit(closed) {
 }
 check('switch closed: current (A)', solveCircuit(switchCircuit(true)).currents[3], 0.004);
 check('switch open: current (A)', Math.abs(solveCircuit(switchCircuit(false)).currents[3]), 0);
+// Wire currents (for the animation). 12 V, 2k and 4k in parallel, joined with wires.
+{
+  const r = solveCircuit([
+    { type: 'V',    a: '0,0',  b: '0,10', value: 12 },
+    { type: 'WIRE', a: '0,0',  b: '5,0' },
+    { type: 'WIRE', a: '5,0',  b: '10,0' },
+    { type: 'R',    a: '5,0',  b: '5,10',  value: 2000 },
+    { type: 'R',    a: '10,0', b: '10,10', value: 4000 },
+    { type: 'WIRE', a: '10,10', b: '5,10' },
+    { type: 'WIRE', a: '5,10', b: '0,10' },
+    { type: 'GND',  a: '0,10' },
+  ]);
+  check('wire current 0,0 -> 5,0 (A)', r.currents[1], 0.009);
+  check('wire current 5,0 -> 10,0 (A)', r.currents[2], 0.003);
+  check('wire current 10,10 -> 5,10 (A)', r.currents[5], 0.003);
+  check('wire current 5,10 -> 0,10 (A)', r.currents[6], 0.009);
+}
+check('closed switch current (A)', solveCircuit(switchCircuit(true)).currents[2], 0.004);
+check('open switch current (A)', solveCircuit(switchCircuit(false)).currents[2] || 0, 0);
