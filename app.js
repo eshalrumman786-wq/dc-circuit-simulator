@@ -439,3 +439,196 @@ canvas.addEventListener('click', e => {
     parts.push({ type: 'GND', a: key(p) });
     refresh();
     return;
+  }
+
+  // two-click parts: WIRE, R, V, SW, AM, VM
+  if (!pending) {
+    pending = p;
+    draw();
+    return;
+  }
+  const first = pending;
+  pending = null;
+  if (key(first) !== key(p)) {
+    const part = { type: tool, a: key(first), b: key(p) };
+    if (tool === 'R') part.value = askValue('Resistance in ohms (e.g. 1000 or 4.7k):', 1000, true);
+    if (tool === 'V') part.value = askValue('Voltage in volts (e.g. 12):', 12, false);
+    if (tool === 'SW') part.closed = true;
+    if (tool === 'AM' || tool === 'VM') part.value = 0;
+    if (part.value !== null) { commit(); parts.push(part); }
+  }
+  refresh();
+});
+
+canvas.addEventListener('dblclick', e => {
+  if (tool !== 'SELECT') return;
+  selected = hitTest(e);
+  editValue();
+});
+
+// ---------- editing the selected part ----------
+function editValue() {
+  const p = parts[selected];
+  if (!p || (p.type !== 'R' && p.type !== 'V')) { say('Select a resistor or a voltage source first.'); return; }
+  const v = p.type === 'R'
+    ? askValue('Resistance in ohms (e.g. 1000 or 4.7k):', p.value, true)
+    : askValue('Voltage in volts (e.g. 12):', p.value, false);
+  if (v === null) return;
+  commit();
+  p.value = v;
+  refresh();
+}
+
+// Turn the part 90 degrees clockwise around its first point.
+// (Its other end moves, so it comes loose from anything that was wired to it.)
+function rotateSelected() {
+  const p = parts[selected];
+  if (!p || p.type === 'GND') { say('Select a part to rotate (not a ground).'); return; }
+  const a = parse(p.a), b = parse(p.b);
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const nb = { x: a.x - dy, y: a.y + dx };
+  if (nb.x < 0 || nb.y < 0 || nb.x > COLS || nb.y > ROWS) { say('No room to rotate here. Move the part away from the edge.'); return; }
+  commit();
+  p.b = key(nb);
+  refresh();
+}
+
+function deleteSelected() {
+  if (selected < 0) return;
+  commit();
+  parts.splice(selected, 1);
+  selected = -1;
+  refresh();
+}
+
+// ---------- save / load ----------
+function validParts(list) {
+  const point = /^\d+,\d+$/;
+  const ok = p =>
+    p && ['WIRE', 'R', 'V', 'SW', 'AM', 'VM', 'GND'].includes(p.type) &&
+    point.test(p.a) &&
+    (p.type === 'GND' || point.test(p.b)) &&
+    ((p.type !== 'R' && p.type !== 'V') || (typeof p.value === 'number' && isFinite(p.value)));
+  return Array.isArray(list) && list.every(ok);
+}
+
+function saveFile() {
+  if (!parts.length) { say('Nothing to save yet.'); return; }
+  const blob = new Blob([JSON.stringify({ version: 1, parts }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'circuit.json';
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function loadFromText(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!validParts(data.parts)) throw new Error('bad parts');
+    commit();
+    parts = data.parts;
+    selected = -1; pending = null;
+    refresh();
+  } catch (err) {
+    say('That file is not a circuit saved by this app.');
+  }
+}
+
+document.getElementById('save').addEventListener('click', saveFile);
+document.getElementById('load').addEventListener('click', () => document.getElementById('file').click());
+document.getElementById('file').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  file.text().then(loadFromText);
+  e.target.value = '';                    // so loading the same file twice still works
+});
+
+// ---------- examples ----------
+const EXAMPLES = {
+  // 12 V source with two 1 kΩ resistors in series. Expected current: 6 mA.
+  series: [
+    { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+    { type: 'WIRE', a: '8,6',   b: '12,6' },
+    { type: 'R',    a: '12,6',  b: '20,6',  value: 1000 },
+    { type: 'R',    a: '20,6',  b: '20,14', value: 1000 },
+    { type: 'WIRE', a: '20,14', b: '8,14' },
+    { type: 'GND',  a: '8,14' },
+  ],
+  // Same idea with a switch: 12 V, 1k + 2k. Closed = 4 mA, open = 0 mA.
+  switch: [
+    { type: 'V',    a: '8,6',   b: '8,14', value: 12 },
+    { type: 'WIRE', a: '8,6',   b: '12,6' },
+    { type: 'SW',   a: '12,6',  b: '18,6',  closed: true },
+    { type: 'R',    a: '18,6',  b: '26,6',  value: 1000 },
+    { type: 'R',    a: '26,6',  b: '26,14', value: 2000 },
+    { type: 'WIRE', a: '26,14', b: '8,14' },
+    { type: 'GND',  a: '8,14' },
+  ],
+  // Unbalanced bridge (circuit 8 in HAND_CALCULATIONS.md). Middle resistor carries 1.333 mA from B to A.
+  bridge: [
+    { type: 'V',    a: '4,4',   b: '4,16', value: 12 },
+    { type: 'WIRE', a: '4,4',   b: '10,4' },
+    { type: 'WIRE', a: '10,4',  b: '22,4' },
+    { type: 'R',    a: '10,4',  b: '10,10', value: 1000 },
+    { type: 'R',    a: '10,10', b: '10,16', value: 1000 },
+    { type: 'R',    a: '22,4',  b: '22,10', value: 1000 },
+    { type: 'R',    a: '22,10', b: '22,16', value: 3000 },
+    { type: 'R',    a: '10,10', b: '22,10', value: 1000 },
+    { type: 'WIRE', a: '22,16', b: '10,16' },
+    { type: 'WIRE', a: '10,16', b: '4,16' },
+    { type: 'GND',  a: '4,16' },
+  ],
+};
+
+document.getElementById('examples').addEventListener('change', e => {
+  const example = EXAMPLES[e.target.value];
+  e.target.value = '';
+  if (!example) return;
+  commit();
+  parts = JSON.parse(JSON.stringify(example));
+  selected = -1; pending = null;
+  refresh();
+});
+
+// ---------- buttons and keys ----------
+document.querySelectorAll('[data-tool]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    tool = btn.dataset.tool;
+    pending = null;
+    document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('active', b === btn));
+    say('');
+    draw();
+  });
+});
+
+document.getElementById('rotate').addEventListener('click', rotateSelected);
+document.getElementById('edit').addEventListener('click', editValue);
+document.getElementById('undo').addEventListener('click', undo);
+document.getElementById('redo').addEventListener('click', redo);
+
+document.getElementById('clear').addEventListener('click', () => {
+  if (parts.length) commit();
+  parts = []; pending = null; selected = -1;
+  refresh();
+});
+
+runBtn.addEventListener('click', () => {
+  live = !live;
+  runBtn.textContent = live ? 'Stop' : 'Run';
+  runBtn.classList.toggle('on', live);
+  refresh();
+});
+
+document.addEventListener('keydown', e => {
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (ctrl && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+  else if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); }
+  else if (e.key === 'Escape') { pending = null; draw(); }
+  else if (!ctrl && e.key.toLowerCase() === 'r') { rotateSelected(); }
+});
+
+draw();
+requestAnimationFrame(animate);
