@@ -142,7 +142,6 @@ function solveAndShow() {
     output.classList.add('error');
   }
 }
-
 // Called after every change to `parts`.
 function refresh() {
   if (live) {
