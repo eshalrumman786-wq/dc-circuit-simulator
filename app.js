@@ -86,6 +86,30 @@ function redo() {
 }
 
 // ---------- solving ----------
+// Power table rows for the last solver result.
+// Resistor: P = (Va - Vb) * I  (absorbed, >= 0). Source: P = V * I_supplied
+// (positive = supplies, negative = absorbs).
+function powerRows(result, parts) {
+  const rows = [];
+  let supplied = 0, absorbed = 0;
+  let r = 0, v = 0;
+  parts.forEach((p, i) => {
+    if (p.type === 'R') {
+      const drop = result.voltages[result.nodeOf(p.a)] - result.voltages[result.nodeOf(p.b)];
+      const I = result.currents[i];
+      const P = drop * I;
+      absorbed += P;
+      rows.push({ name: 'R' + (++r), V: drop, I, P, kind: 'absorbed' });
+    } else if (p.type === 'V') {
+      const I = result.currents[i];          // current the source supplies
+      const P = p.value * I;
+      if (P >= 0) supplied += P; else absorbed += -P;
+      rows.push({ name: 'V' + (++v), V: p.value, I, P, kind: P >= 0 ? 'supplied' : 'absorbed' });
+    }
+  });
+  return { rows, supplied, absorbed };
+}
+
 function solveAndShow() {
   try {
     result = solveCircuit(parts);
@@ -100,6 +124,16 @@ function solveAndShow() {
       if (p.type === 'V') text += `  V${++v} (${eng(p.value, 'V')}) supplies: ${eng(result.currents[i], 'A')}\n`;
       if (p.type === 'SW') text += `  Switch ${++s}: ${p.closed !== false ? 'closed' : 'open'}\n`;
     });
+    const { rows, supplied, absorbed } = powerRows(result, parts);
+    text += '\nPOWER TABLE\n';
+    text += '  part   V           I           P          role\n';
+    rows.forEach(row => {
+      text += `  ${row.name.padEnd(5)}  ${eng(row.V, 'V').padEnd(10)}  ${eng(row.I, 'A').padEnd(10)}  ` +
+              `${eng(row.P, 'W').padEnd(9)}  ${row.kind}\n`;
+    });
+    text += `\n  total supplied: ${eng(supplied, 'W')}\n`;
+    text += `  total absorbed: ${eng(absorbed, 'W')}\n`;
+    text += `  balance:        ${eng(supplied - absorbed, 'W')} (should be ~0)\n`;
     output.textContent = text;
     output.classList.remove('error');
   } catch (err) {
